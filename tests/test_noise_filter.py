@@ -470,3 +470,46 @@ def test_read_only_dedup_preserves_distinct_findings_on_the_same_line():
     assert drop_repeated_findings([retry, *fresh], [thread]) == fresh
     assert drop_repeated_findings([replace(retry, line=5, end_line=6)], [thread]) == []
     assert drop_repeated_findings([retry], [replace(thread, body="Edited comment")]) == [retry]
+
+
+def test_repeated_suggestion_survives_title_drift_and_lower_severity():
+    original = replace(
+        _make_comment(line=6, title="Reject excessive discounts", severity=Severity.BLOCKER),
+        suggestion="    if percent <= 100:",
+    )
+    thread = BotThreadRecord("id", original.path, 6, format_comment_body(original), False)
+    retry = replace(
+        original,
+        title="Validate the upper limit",
+        body="Reworded explanation",
+        suggestion="```python\n    if percent &lt;= 100:\n```",
+    )
+    assert drop_repeated_findings([retry], [thread]) == []
+    assert drop_repeated_findings([replace(retry, severity=Severity.WARNING)], [thread]) == []
+    fresh = [
+        replace(retry, path="another.py"),
+        replace(retry, line=7),
+        replace(retry, category="performance"),
+        replace(retry, suggestion="if percent <= 100:"),
+        replace(original, suggestion="    if percent < 100:"),
+    ]
+    assert drop_repeated_findings(fresh, [thread]) == fresh
+
+
+def test_repeated_suggestion_keeps_escalations_and_ambiguous_evidence():
+    original = replace(_make_comment(), suggestion="return total")
+    body = format_comment_body(original)
+    thread = BotThreadRecord("id", original.path, 1, body, False)
+    escalation = replace(original, severity=Severity.BLOCKER)
+    assert drop_repeated_findings([escalation], [thread]) == [escalation]
+    retry = replace(original, title="Return the computed total")
+    for unclear in (
+        body + "\n```suggestion\nreturn other\n```",
+        body.split("return total")[0],
+        "edited",
+    ):
+        assert drop_repeated_findings([retry], [replace(thread, body=unclear)]) == [retry]
+    blank = replace(original, suggestion="  ")
+    empty = replace(thread, body=format_comment_body(blank))
+    distinct = replace(blank, title="Different deletion")
+    assert drop_repeated_findings([distinct], [empty]) == [distinct]

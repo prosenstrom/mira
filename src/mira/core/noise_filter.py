@@ -7,7 +7,11 @@ import re
 from mira.config import FilterConfig
 from mira.core.python_calls import SOURCE_PASS
 from mira.models import BotThreadRecord, ReviewComment, Severity
-from mira.providers.formatting import parse_bot_comment_metadata
+from mira.providers.formatting import (
+    parse_bot_comment_metadata,
+    posted_suggestion,
+    rendered_suggestion,
+)
 
 # Comments of one category anchored this close in the same file, whose text
 # overlaps this much, are one finding (the higher-ranked one is kept).
@@ -173,23 +177,35 @@ def drop_repeated_findings(
     comments: list[ReviewComment], open_threads: list[BotThreadRecord]
 ) -> list[ReviewComment]:
     """Match published findings conservatively when no fix verification ran."""
-    posted = set()
+    posted: dict[tuple[str, int, str], list[tuple[Severity, str, str | None]]] = {}
     for thread in open_threads:
-        if thread.line <= 0:
+        if thread.line <= 0 or thread.is_outdated or thread.is_resolved:
             continue
         meta = parse_bot_comment_metadata(thread.body)
         if meta["title"] and meta["category"] and meta["severity"]:
-            posted.add(
-                (thread.path, thread.line, meta["category"], meta["severity"], meta["title"])
+            anchor = (thread.path, thread.line, meta["category"])
+            posted.setdefault(anchor, []).append(
+                (Severity.from_str(meta["severity"]), meta["title"], posted_suggestion(thread.body))
             )
 
-    # Multi-line GitHub threads are anchored at the end of the range.
-    return [
-        c
-        for c in comments
-        if (c.path, c.end_line or c.line, c.category, c.severity.name.lower(), c.title.strip())
-        not in posted
-    ]
+    def repeated(comment: ReviewComment) -> bool:
+        # Multi-line GitHub threads are anchored at the end of the range.
+        anchor = (comment.path, comment.end_line or comment.line, comment.category)
+        if anchor not in posted:
+            return False
+        code = rendered_suggestion(comment.suggestion) if comment.suggestion else None
+        for severity, title, previous in posted[anchor]:
+            if comment.severity > severity:
+                continue
+            # A different replacement is new evidence even with an identical title.
+            if previous and code:
+                if previous == code:
+                    return True
+            elif severity == comment.severity and title == comment.title.strip():
+                return True
+        return False
+
+    return [c for c in comments if not repeated(c)]
 
 
 def drop_already_posted(
