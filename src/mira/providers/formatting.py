@@ -145,6 +145,26 @@ def _strip_suggestion_fences(text: str) -> str:
     return "\n".join(lines)
 
 
+def rendered_suggestion(text: str) -> str:
+    """Return the replacement text exactly as it will appear inside the fence."""
+    return _strip_suggestion_fences(html.unescape(text))
+
+
+def posted_suggestion(body: str) -> str | None:
+    """Read one complete replacement, preserving indentation and blank lines."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    if lines.count("```suggestion") != 1:
+        return None
+    start = lines.index("```suggestion") + 1
+    for end in range(start, len(lines)):
+        if lines[end] == "```":
+            code = "\n".join(lines[start:end])
+            return code if code.strip() else None
+        if _FENCE_RE.match(lines[end]):
+            return None
+    return None
+
+
 def _close_open_fences(parts: list[str]) -> None:
     """If the accumulated body has an unclosed code fence, close it."""
     open_fence = False
@@ -173,8 +193,7 @@ def format_comment_body(comment: ReviewComment, bot_name: str = "miracodeai") ->
     parts.append(comment.body)
 
     if comment.suggestion:
-        clean_suggestion = html.unescape(comment.suggestion)
-        clean_suggestion = _strip_suggestion_fences(clean_suggestion)
+        clean_suggestion = rendered_suggestion(comment.suggestion)
         # Close any unbalanced fence in the body so it doesn't swallow the suggestion.
         _close_open_fences(parts)
         parts.append("")
